@@ -1,0 +1,84 @@
+name: Sync Release to Nexus Mods
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag to sync (e.g. v1.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  nexus_upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release metadata and download archives
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.release.tag_name || inputs.tag_name }}"
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+          mkdir -p artifacts
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern "*_Installer.zip" --pattern "*_Nexus_Plugin.zip" --dir artifacts || true
+
+          INST_ZIP=$(ls artifacts/*_Installer.zip 2>/dev/null | head -n 1 || true)
+          PLUG_ZIP=$(ls artifacts/*_Nexus_Plugin.zip 2>/dev/null | head -n 1 || true)
+          echo "installer_zip=$INST_ZIP" >> "$GITHUB_OUTPUT"
+          echo "plugin_zip=$PLUG_ZIP" >> "$GITHUB_OUTPUT"
+
+          CHANGELOG=$(gh release view "$TAG" --repo "${{ github.repository }}" --json body -q .body || echo "Release $TAG")
+          {
+            echo "changelog<<EOF"
+            echo "$CHANGELOG"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check Nexus credentials availability
+        id: creds
+        env:
+          HAS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY != '' }}
+        run: |
+          echo "has_key=$HAS_API_KEY" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_API_KEY" != "true" ] || [ -z "${{ vars.NEXUSMODS_MAIN_FILE_ID }}" ] || [ -z "${{ vars.NEXUSMODS_MOD_ID }}" ]; then
+            echo "Notice: NEXUSMODS_API_KEY secret or NEXUSMODS_MOD_ID / NEXUSMODS_MAIN_FILE_ID variable is not set yet. Skipping Nexus sync."
+          fi
+
+      - name: Upload Main Installer ZIP to Nexus Mods
+        if: steps.creds.outputs.has_key == 'true' && vars.NEXUSMODS_MOD_ID != '' && vars.NEXUSMODS_MAIN_FILE_ID != '' && steps.meta.outputs.installer_zip != ''
+        uses: Nexus-Mods/upload-action@v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          mod_id: ${{ vars.NEXUSMODS_MOD_ID }}
+          file_id: ${{ vars.NEXUSMODS_MAIN_FILE_ID }}
+          filename: ${{ steps.meta.outputs.installer_zip }}
+          version: ${{ steps.meta.outputs.version }}
+          display_name: 'Talentless Menu v${{ steps.meta.outputs.version }} (All-in-One Installer)'
+          category: 'main'
+          archive_existing_version: 'true'
+          update_mod_version: 'true'
+          changelog: ${{ steps.meta.outputs.changelog }}
+
+      - name: Upload Optional Plugin ZIP to Nexus Mods
+        if: steps.creds.outputs.has_key == 'true' && vars.NEXUSMODS_PLUGIN_FILE_ID != '' && steps.meta.outputs.plugin_zip != ''
+        uses: Nexus-Mods/upload-action@v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          mod_id: ${{ vars.NEXUSMODS_MOD_ID }}
+          file_id: ${{ vars.NEXUSMODS_PLUGIN_FILE_ID }}
+          filename: ${{ steps.meta.outputs.plugin_zip }}
+          version: ${{ steps.meta.outputs.version }}
+          display_name: 'Talentless Menu v${{ steps.meta.outputs.version }} (Manual / Vortex Plugin)'
+          category: 'optional'
+          primary_mod_manager_download: 'true'
+          allow_mod_manager_download: 'true'
+          archive_existing_version: 'true'
+          update_mod_version: 'false'
