@@ -1,0 +1,9 @@
+# Compiled binaries & build artifacts (upload via GitHub Releases)
+*.dll
+*.exe
+*.zip
+*.pdb
+release_v*/
+*.user
+*.rsp
+.vs/
