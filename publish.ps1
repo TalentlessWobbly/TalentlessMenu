@@ -183,18 +183,8 @@ try {
         $relNotesBody = @"
 # Talentless Menu v$Version
 
-**Creator:** Talentless Wobbly
-
-### Added / Fixed
-- $Note
-
-### Unchanged
-- All other 12-tab features, themes, lobby tools, and installer checks remain unchanged.
-
-### Files
-- ``TalentlessMenu_Installer.exe`` — All-in-One Installer (includes ``TalentlessMenu.dll`` v$Version + automatic BepInEx 5.4 setup)
-- ``TalentlessMenu.dll`` — Standalone plugin file for auto-updates
-- ``TalentlessMenu_v$($Version)_Installer.zip`` / ``TalentlessMenu_v$($Version)_Nexus_Plugin.zip`` — Nexus Mods / Vortex archives
+- **Added / Fixed:** $Note
+- **Unchanged:** All other 12-tab features, themes, lobby tools, and installer checks
 "@
         [System.IO.File]::WriteAllText($relNotesPath, $relNotesBody, [System.Text.Encoding]::UTF8)
     }
@@ -303,12 +293,19 @@ try {
             }
 
             Write-Host "-> Synchronisiere & pushe Source zu GitHub..."
+            Invoke-GitSafe @("config", "pull.rebase", "false") $false | Out-Null
             $fetchExit = Invoke-GitSafe @("fetch", "origin", "main") $false
             if ($fetchExit -eq 0) {
                 $mbExit = Invoke-GitSafe @("merge-base", "HEAD", "origin/main") $false
                 if ($mbExit -ne 0) {
-                    $pullExit = Invoke-GitSafe @("pull", "origin", "main", "--allow-unrelated-histories", "--no-edit", "-X", "ours") $true
-                    if ($pullExit -ne 0) {
+                    $mergeExit = Invoke-GitSafe @("merge", "origin/main", "--allow-unrelated-histories", "--no-edit", "-X", "ours") $true
+                    if ($mergeExit -ne 0) {
+                        Invoke-GitSafe @("merge", "--abort") $false | Out-Null
+                    }
+                }
+                else {
+                    $mergeExit = Invoke-GitSafe @("merge", "origin/main", "--no-edit", "-X", "ours") $true
+                    if ($mergeExit -ne 0) {
                         Invoke-GitSafe @("merge", "--abort") $false | Out-Null
                     }
                 }
@@ -367,8 +364,30 @@ try {
 
     Write-Host ""
     Write-Host "=== FERTIG! Release $tag auf GitHub veroeffentlicht ===" -ForegroundColor Green
-    Write-Host "GitHub Actions synchronisiert jetzt automatisch zu Nexus Mods (sobald Secret + File-IDs gesetzt sind)." -ForegroundColor Cyan
     Write-Host "Release URL: $($releaseObj.html_url)"
+
+    $missingNexus = New-Object System.Collections.Generic.List[string]
+    try {
+        $secResp = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoSlug/actions/secrets" -Method Get -Headers $headers
+        $secNames = @($secResp.secrets | ForEach-Object { $_.name })
+        if ($secNames -notcontains "NEXUSMODS_API_KEY") { $missingNexus.Add("Secret: NEXUSMODS_API_KEY") }
+    } catch { $missingNexus.Add("Secret: NEXUSMODS_API_KEY (nicht lesbar)") }
+    try {
+        $varResp = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoSlug/actions/variables" -Method Get -Headers $headers
+        $varNames = @($varResp.variables | Where-Object { -not [string]::IsNullOrWhiteSpace($_.value) } | ForEach-Object { $_.name })
+        if ($varNames -notcontains "NEXUSMODS_MOD_ID") { $missingNexus.Add("Variable: NEXUSMODS_MOD_ID") }
+        if ($varNames -notcontains "NEXUSMODS_MAIN_FILE_ID") { $missingNexus.Add("Variable: NEXUSMODS_MAIN_FILE_ID") }
+    } catch { $missingNexus.Add("Variables: NEXUSMODS_MOD_ID / NEXUSMODS_MAIN_FILE_ID") }
+
+    if ($missingNexus.Count -gt 0) {
+        Write-Host ""
+        Write-Host "HINWEIS — Nexus-Sync noch nicht eingerichtet (deshalb laedt GitHub Action noch nicht auf Nexus hoch):" -ForegroundColor Yellow
+        foreach ($mn in $missingNexus) { Write-Host ("  - Fehlt: " + $mn) -ForegroundColor Yellow }
+        Write-Host "  Eintragen unter: https://github.com/$RepoSlug/settings/secrets/actions" -ForegroundColor Cyan
+    }
+    else {
+        Write-Host "Nexus-Sync ueber GitHub Actions aktiv! Status: https://github.com/$RepoSlug/actions" -ForegroundColor Cyan
+    }
 }
 finally {
     if (Test-Path $tempDir) { Remove-Item $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
